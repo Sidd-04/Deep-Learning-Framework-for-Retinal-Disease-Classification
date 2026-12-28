@@ -1,4 +1,4 @@
-"""RetinaAI – Single-page Streamlit frontend for Retinal Disease Detection."""
+"""RetinaAI – Single-page Streamlit application for Retinal Disease Detection."""
 
 from __future__ import annotations
 
@@ -13,43 +13,48 @@ from PIL import Image, UnidentifiedImageError
 
 from styles import CUSTOM_CSS
 
-BACKEND_URL = os.getenv("RETINAAI_BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
+def _get_backend_url() -> str:
+    url = os.getenv("RETINAAI_BACKEND_URL", "").strip()
+    if not url:
+        try:
+            url = str(st.secrets.get("RETINAAI_BACKEND_URL", "")).strip()
+        except Exception:
+            url = ""
+    return (url or "http://127.0.0.1:8000").rstrip("/")
+
+
+BACKEND_URL = _get_backend_url()
 
 st.set_page_config(
     page_title="RetinaAI – AI-Powered Retinal Disease Detection",
-    page_icon="🌿",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-EYE_SVG_SMALL = (
-    '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#287C52" '
-    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
-    '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>'
-    '<circle cx="12" cy="12" r="3"/></svg>'
-)
-EYE_SVG_HERO = (
-    '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#287C52" '
-    'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
-    '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>'
-    '<circle cx="12" cy="12" r="3.2" fill="#E7F3EA"/></svg>'
-)
+
+def _eye_svg(size: int, stroke_width: float, fill: str = "none") -> str:
+    return (
+        f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="#287C52" '
+        f'stroke-width="{stroke_width}" stroke-linecap="round" stroke-linejoin="round">'
+        f'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>'
+        f'<circle cx="12" cy="12" r="3.2" fill="{fill}"/></svg>'
+    )
 
 
 def get_api_health() -> tuple[bool, str]:
     try:
-        r = requests.get(f"{BACKEND_URL}/health", timeout=4)
-        data = r.json()
-        if r.status_code == 200 and data.get("model_loaded"):
+        resp = requests.get(f"{BACKEND_URL}/health", timeout=10)
+        data = resp.json()
+        if resp.status_code == 200 and data.get("model_loaded"):
             return True, f"● API Connected ({str(data.get('device', 'cpu')).upper()})"
         return False, f"● Model Unavailable: {data.get('error', 'Not loaded')}"
     except (requests.RequestException, ValueError):
         return False, "● API Disconnected"
 
 
-def post_image(endpoint: str, file_bytes: bytes, name: str, ctype: str) -> Dict[str, Any]:
-    resp = requests.post(f"{BACKEND_URL}{endpoint}", files={"file": (name, file_bytes, ctype)}, timeout=60)
+def analyze_image(file_bytes: bytes, name: str, ctype: str) -> Dict[str, Any]:
+    resp = requests.post(f"{BACKEND_URL}/explain", files={"file": (name, file_bytes, ctype)}, timeout=120)
     try:
         payload = resp.json()
     except ValueError:
@@ -62,8 +67,7 @@ def post_image(endpoint: str, file_bytes: bytes, name: str, ctype: str) -> Dict[
 def img_to_data_uri(img: Image.Image) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
-    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-    return f"data:image/png;base64,{b64}"
+    return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
 
 
 def render_header(api_ready: bool, status_text: str) -> None:
@@ -72,7 +76,7 @@ def render_header(api_ready: bool, status_text: str) -> None:
         f"""
         <div class="ra-header">
             <div class="ra-brand">
-                <div class="ra-logo">{EYE_SVG_SMALL}</div>
+                <div class="ra-logo">{_eye_svg(24, 2.0)}</div>
                 <div>
                     <div class="ra-brand-name">RetinaAI</div>
                     <div class="ra-brand-sub">AI-Powered Retinal Disease Detection</div>
@@ -99,7 +103,7 @@ def render_hero() -> None:
                     retinal diseases with visual explainability.
                 </p>
             </div>
-            <div class="ra-hero-icon">{EYE_SVG_HERO}</div>
+            <div class="ra-hero-icon">{_eye_svg(40, 1.8, "#E7F3EA")}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -108,7 +112,6 @@ def render_hero() -> None:
 
 def render_prediction_results(pred: Dict[str, Any]) -> None:
     predicted = pred["predicted_class"]
-    conf_pct = pred["confidence_percent"]
     is_normal = predicted.lower() == "normal"
     chip_cls = "chip-normal" if is_normal else "chip-finding"
     chip_text = "✓ No Disease Detected" if is_normal else "⚠ Potential Finding Detected"
@@ -127,7 +130,7 @@ def render_prediction_results(pred: Dict[str, Any]) -> None:
                     <div class="ra-pred-disease">{predicted}</div>
                 </div>
                 <div class="ra-pred-right">
-                    <div class="ra-conf-num">{conf_pct:.2f}%</div>
+                    <div class="ra-conf-num">{pred["confidence_percent"]:.2f}%</div>
                     <span class="ra-status-chip {chip_cls}">{chip_text}</span>
                 </div>
             </div>
@@ -135,26 +138,22 @@ def render_prediction_results(pred: Dict[str, Any]) -> None:
             unsafe_allow_html=True,
         )
 
-        probs: Dict[str, float] = pred["probabilities"]
-        bars_html = []
-        for cls_name, prob in probs.items():
+        bars = []
+        for cls_name, prob in pred["probabilities"].items():
             pct = prob * 100.0
             is_top = cls_name == predicted
-            row_cls = "ra-prob-row is-top" if is_top else "ra-prob-row"
-            fill_color = "#287C52" if is_top else "#8CC5A2"
-            tag = " (Predicted)" if is_top else ""
-            bars_html.append(
-                f'<div class="{row_cls}">'
+            bars.append(
+                f'<div class="{"ra-prob-row is-top" if is_top else "ra-prob-row"}">'
                 f'  <div class="ra-prob-meta">'
-                f'    <span class="ra-prob-name">{cls_name}{tag}</span>'
+                f'    <span class="ra-prob-name">{cls_name}{" (Predicted)" if is_top else ""}</span>'
                 f'    <span class="ra-prob-pct">{pct:.2f}%</span>'
                 f"  </div>"
                 f'  <div class="ra-prob-track">'
-                f'    <div class="ra-prob-fill" style="width: {min(pct, 100.0):.2f}%; background: {fill_color};"></div>'
+                f'    <div class="ra-prob-fill" style="width:{min(pct, 100.0):.2f}%;background:{"#287C52" if is_top else "#8CC5A2"};"></div>'
                 f"  </div>"
                 f"</div>"
             )
-        st.markdown("".join(bars_html), unsafe_allow_html=True)
+        st.markdown("".join(bars), unsafe_allow_html=True)
 
 
 def render_gradcam(orig_uri: str, exp: Dict[str, Any]) -> None:
@@ -164,26 +163,17 @@ def render_gradcam(orig_uri: str, exp: Dict[str, Any]) -> None:
             '<div class="ra-section-sub">Visual explanation of the retinal regions influencing the model\'s prediction.</div>',
             unsafe_allow_html=True,
         )
-        c1, c2, c3 = st.columns(3, gap="medium")
         cards = [
-            (c1, "Original Image", orig_uri),
-            (c2, "Grad-CAM Heatmap", f"data:image/png;base64,{exp['heatmap_base64']}"),
-            (c3, "Grad-CAM Overlay", f"data:image/png;base64,{exp['overlay_base64']}"),
+            ("Original Image", orig_uri),
+            ("Grad-CAM Heatmap", f"data:image/png;base64,{exp['heatmap_base64']}"),
+            ("Grad-CAM Overlay", f"data:image/png;base64,{exp['overlay_base64']}"),
         ]
-        for col, title, src in cards:
-            with col:
-                st.markdown(
-                    f"""
-                    <div class="ra-cam-card">
-                        <div class="ra-cam-title">{title}</div>
-                        <div class="ra-cam-img-wrap">
-                            <img src="{src}" alt="{title}" />
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-
+        for col, (title, src) in zip(st.columns(3, gap="medium"), cards):
+            col.markdown(
+                f'<div class="ra-cam-card"><div class="ra-cam-title">{title}</div>'
+                f'<div class="ra-cam-img-wrap"><img src="{src}" alt="{title}" /></div></div>',
+                unsafe_allow_html=True,
+            )
         st.markdown(
             '<div class="ra-cam-note">Grad-CAM highlights regions that contributed to the model\'s prediction. '
             "Warmer colors represent stronger model activation.</div>",
@@ -192,19 +182,19 @@ def render_gradcam(orig_uri: str, exp: Dict[str, Any]) -> None:
 
 
 def render_model_info() -> None:
+    items = [
+        ("🧬 Model", "EfficientNetB0 + CBAM"),
+        ("🩺 Task", "Retinal Disease Classification"),
+        ("🔍 Explainability", "Grad-CAM"),
+        ("⚡ Backend", "FastAPI"),
+        ("🖥️ Frontend", "Streamlit"),
+    ]
+    cards = "".join(
+        f'<div class="ra-info-card"><div class="ra-info-k">{k}</div><div class="ra-info-v">{v}</div></div>'
+        for k, v in items
+    )
     with st.container(border=True):
         st.markdown('<div class="ra-section-head">About the AI Model</div>', unsafe_allow_html=True)
-        items = [
-            ("🧬 Model", "EfficientNetB0 + CBAM"),
-            ("🩺 Task", "Retinal Disease Classification"),
-            ("🔍 Explainability", "Grad-CAM"),
-            ("⚡ Backend", "FastAPI"),
-            ("🖥️ Frontend", "Streamlit"),
-        ]
-        cards = "".join(
-            f'<div class="ra-info-card"><div class="ra-info-k">{k}</div><div class="ra-info-v">{v}</div></div>'
-            for k, v in items
-        )
         st.markdown(f'<div class="ra-info-grid">{cards}</div>', unsafe_allow_html=True)
 
 
@@ -225,11 +215,9 @@ def render_footer() -> None:
 
 
 def main() -> None:
-    api_ready, status_text = get_api_health()
-    render_header(api_ready, status_text)
+    render_header(*get_api_health())
     render_hero()
 
-    # Section 3: Image Upload
     uploaded_bytes: Optional[bytes] = None
     uploaded_pil: Optional[Image.Image] = None
     file_name, file_type = "image.png", "image/png"
@@ -244,8 +232,7 @@ def main() -> None:
 
         if uploaded is not None:
             uploaded_bytes = uploaded.getvalue()
-            file_name = uploaded.name
-            file_type = uploaded.type or "image/jpeg"
+            file_name, file_type = uploaded.name, uploaded.type or "image/jpeg"
             try:
                 uploaded_pil = Image.open(io.BytesIO(uploaded_bytes)).convert("RGB")
                 _, center_col, _ = st.columns([1, 1.2, 1])
@@ -262,8 +249,7 @@ def main() -> None:
     if analyze_clicked and uploaded_bytes and uploaded_pil:
         with st.spinner("Analyzing retinal image and generating Grad-CAM explanation..."):
             try:
-                result = post_image("/explain", uploaded_bytes, file_name, file_type)
-                st.session_state["result"] = result
+                st.session_state["result"] = analyze_image(uploaded_bytes, file_name, file_type)
                 st.session_state["orig_uri"] = img_to_data_uri(uploaded_pil)
                 st.session_state["err"] = None
             except requests.ConnectionError:

@@ -95,6 +95,9 @@ def load_model_bundle(
     label_map_path: Path = LABEL_MAP_PATH,
 ) -> ModelBundle:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cpu":
+        torch.set_num_threads(1)
+
     try:
         if not label_map_path.exists():
             raise FileNotFoundError(f"Label map not found: {label_map_path}")
@@ -109,7 +112,9 @@ def load_model_bundle(
             raise FileNotFoundError(f"Model checkpoint not found: {model_path}")
 
         model = EfficientNet_CBAM_FineTune(num_classes=len(display_names))
-        model.load_state_dict(torch.load(model_path, map_location=device, weights_only=True))
+        state_dict = torch.load(model_path, map_location=device, weights_only=True)
+        model.load_state_dict(state_dict)
+        del state_dict
         model.to(device).eval()
 
         return ModelBundle(model, device, label_data["class_map"], display_names, True)
