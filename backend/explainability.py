@@ -1,29 +1,69 @@
-"""Grad-CAM++ explainability for EfficientNetB0 + CBAM."""
+"""Pure PyTorch Grad-CAM++ explainability for EfficientNetB0 + CBAM (low-memory)."""
 
 from __future__ import annotations
 
 import base64
-import io
 from typing import Any, Dict, Optional
 
 import cv2
-import matplotlib
 import numpy as np
 import torch
-from pytorch_grad_cam import GradCAMPlusPlus
-from pytorch_grad_cam.utils.image import show_cam_on_image
-from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
+import torch.nn.functional as F
 
 from backend.model_loader import ModelBundle
 from backend.prediction import run_prediction
 from backend.preprocessing import IMAGE_SIZE, get_display_image
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
+
+def _encode_png_base64(img_bgr: np.ndarray) -> str:
+    ok, buf = cv2.imencode(".png", img_bgr)
+    if not ok:
+        raise RuntimeError("Failed to encode PNG image.")
+    return base64.b64encode(buf.tobytes()).decode("utf-8")
 
 
-def _to_base64_png(buf_bytes: bytes) -> str:
-    return base64.b64encode(buf_bytes).decode("utf-8")
+def _compute_gradcam_plusplus(
+    model: torch.nn.Module,
+    target_layer: torch.nn.Module,
+    tensor: torch.Tensor,
+    class_idx: int,
+) -> np.ndarray:
+    """Compute Grad-CAM++ activation map using forward/backward hooks."""
+    activations: list[torch.Tensor] = []
+    gradients: list[torch.Tensor] = []
+
+    fwd_handle = target_layer.register_forward_hook(lambda _, __, out: activations.append(out))
+    bwd_handle = target_layer.register_full_backward_hook(lambda _, __, grad_out: gradients.append(grad_out[0]))
+
+    try:
+        model.zero_grad(set_to_none=True)
+        with torch.enable_grad():
+            logits = model(tensor)
+            score = logits[0, class_idx]
+            score.backward()
+
+        acts = activations[0].detach()[0]   # (C, H, W)
+        grads = gradients[0].detach()[0]    # (C, H, W)
+
+        grads_2 = grads.pow(2)
+        grads_3 = grads.pow(3)
+        sum_acts = acts.sum(dim=(1, 2), keepdim=True)
+        denom = 2.0 * grads_2 + sum_acts * grads_3 + 1e-8
+        alpha = grads_2 / denom
+        weights = (alpha * F.relu(grads)).sum(dim=(1, 2))  # (C,)
+
+        cam = F.relu((weights[:, None, None] * acts).sum(dim=0))
+        cam_np = cam.cpu().numpy()
+        cam_min, cam_max = float(cam_np.min()), float(cam_np.max())
+        if cam_max - cam_min > 1e-8:
+            cam_np = (cam_np - cam_min) / (cam_max - cam_min)
+        else:
+            cam_np = np.zeros_like(cam_np)
+        return cam_np
+    finally:
+        fwd_handle.remove()
+        bwd_handle.remove()
+        model.zero_grad(set_to_none=True)
 
 
 def generate_gradcam_explanation(
@@ -41,28 +81,15 @@ def generate_gradcam_explanation(
     if not 0 <= cls_idx < len(bundle.display_names):
         raise ValueError(f"Invalid target class index: {cls_idx}")
 
-    target_layers = [bundle.model.feature_extractor.eff_features[-1]]
+    target_layer = bundle.model.feature_extractor.eff_features[-1]
     tensor = input_tensor.to(bundle.device).requires_grad_(True)
-    with torch.enable_grad():
-        cam = GradCAMPlusPlus(model=bundle.model, target_layers=target_layers)
-        cam_raw = cam(input_tensor=tensor, targets=[ClassifierOutputTarget(cls_idx)])[0]
+    cam_raw = _compute_gradcam_plusplus(bundle.model, target_layer, tensor, cls_idx)
 
     cam_224 = np.clip(cv2.resize(cam_raw, (IMAGE_SIZE, IMAGE_SIZE)), 0.0, 1.0)
-    overlay_rgb = show_cam_on_image(get_display_image(img_bgr, IMAGE_SIZE), cam_224, use_rgb=True)
+    heatmap_bgr = cv2.applyColorMap((cam_224 * 255).astype(np.uint8), cv2.COLORMAP_JET)
 
-    ok, ov_buf = cv2.imencode(".png", cv2.cvtColor(overlay_rgb, cv2.COLOR_RGB2BGR))
-    if not ok:
-        raise RuntimeError("Failed to encode Grad-CAM overlay.")
-
-    fig, ax = plt.subplots(figsize=(4.0, 3.8), dpi=150)
-    try:
-        im = ax.imshow(cam_224, cmap="jet", vmin=0.0, vmax=1.0)
-        ax.axis("off")
-        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04).ax.tick_params(labelsize=8)
-        hm_buf = io.BytesIO()
-        fig.savefig(hm_buf, format="png", bbox_inches="tight", pad_inches=0.05)
-    finally:
-        plt.close(fig)
+    display_bgr = cv2.cvtColor((get_display_image(img_bgr, IMAGE_SIZE) * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+    overlay_bgr = cv2.addWeighted(display_bgr, 0.55, heatmap_bgr, 0.45, 0)
 
     return {
         "predicted_class": pred["predicted_class"],
@@ -72,7 +99,7 @@ def generate_gradcam_explanation(
         "confidence_percent": pred["confidence_percent"],
         "probabilities": pred["probabilities"],
         "class_names": pred["class_names"],
-        "heatmap_base64": _to_base64_png(hm_buf.getvalue()),
-        "overlay_base64": _to_base64_png(ov_buf.tobytes()),
+        "heatmap_base64": _encode_png_base64(heatmap_bgr),
+        "overlay_base64": _encode_png_base64(overlay_bgr),
         "target_layer": "feature_extractor.eff_features[-1]",
     }
