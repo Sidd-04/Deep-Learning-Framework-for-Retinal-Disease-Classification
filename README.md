@@ -1,4 +1,4 @@
-# Explainable Retinal Disease Classification using CBAM-Enhanced EfficientNetB0
+# Deep-Learning-Framework-for-Retinal-Disease-Classification
 
 A 4-class retinal image classifier that detects **Normal**, **Cataract**,
 **Diabetic Retinopathy**, and **Glaucoma** from eye fundus/lens images —
