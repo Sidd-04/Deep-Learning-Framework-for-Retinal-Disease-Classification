@@ -1,0 +1,117 @@
+"""EfficientNetB0 + CBAM model architecture and checkpoint loader."""
+
+from __future__ import annotations
+
+import os
+import pickle
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import joblib
+import torch
+from torch import nn
+from torchvision import models
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+MODEL_PATH = Path(os.getenv("RETINAAI_MODEL_PATH", ROOT_DIR / "efficientnet_cbam_model.pth"))
+LABEL_MAP_PATH = Path(os.getenv("RETINAAI_LABEL_MAP_PATH", ROOT_DIR / "label_map.pkl"))
+
+
+class ChannelAttention(nn.Module):
+    def __init__(self, channels: int, reduction: int = 16) -> None:
+        super().__init__()
+        mid = max(channels // reduction, 8)
+        self.mlp = nn.Sequential(
+            nn.Linear(channels, mid, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(mid, channels, bias=False),
+        )
+        self.sigmoid = nn.Sigmoid()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        att = self.sigmoid(self.mlp(x.mean(dim=[2, 3])) + self.mlp(x.amax(dim=[2, 3])))
+        return x * att.unsqueeze(-1).unsqueeze(-1)
+
+
+class SpatialAttention(nn.Module):
+    def __init__(self, kernel_size: int = 7) -> None:
+        super().__init__()
+        self.conv = nn.Conv2d(2, 1, kernel_size, padding=kernel_size // 2, bias=False)
+        self.sigmoid = nn.Sigmoid()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        avg = x.mean(dim=1, keepdim=True)
+        mx, _ = x.max(dim=1, keepdim=True)
+        return x * self.sigmoid(self.conv(torch.cat([avg, mx], dim=1)))
+
+
+class CBAM2D(nn.Module):
+    def __init__(self, channels: int, reduction: int = 16) -> None:
+        super().__init__()
+        self.ca = ChannelAttention(channels, reduction)
+        self.sa = SpatialAttention(kernel_size=7)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.sa(self.ca(x))
+
+
+class EfficientNet_CBAM_Extractor(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.eff_features = models.efficientnet_b0(weights=None).features
+        self.cbam = CBAM2D(1280, reduction=16)
+        self.pool = nn.AdaptiveAvgPool2d((1, 1))
+        self.flatten = nn.Flatten()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        f = self.cbam(torch.relu(self.eff_features(x)))
+        return self.flatten(self.pool(f))
+
+
+class EfficientNet_CBAM_FineTune(nn.Module):
+    def __init__(self, num_classes: int = 4) -> None:
+        super().__init__()
+        self.feature_extractor = EfficientNet_CBAM_Extractor()
+        self.dropout = nn.Dropout(0.5)
+        self.classifier = nn.Linear(1280, num_classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.classifier(self.dropout(self.feature_extractor(x)))
+
+
+@dataclass
+class ModelBundle:
+    model: Optional[EfficientNet_CBAM_FineTune]
+    device: torch.device
+    class_map: Dict[str, int]
+    display_names: List[str]
+    loaded: bool
+    error: Optional[str] = None
+
+
+def load_model_bundle(
+    model_path: Path = MODEL_PATH,
+    label_map_path: Path = LABEL_MAP_PATH,
+) -> ModelBundle:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    try:
+        if not label_map_path.exists():
+            raise FileNotFoundError(f"Label map not found: {label_map_path}")
+        try:
+            label_data = joblib.load(label_map_path)
+        except Exception:
+            with open(label_map_path, "rb") as f:
+                label_data = pickle.load(f)
+
+        display_names = list(label_data["display_names"])
+        if not model_path.exists():
+            raise FileNotFoundError(f"Model checkpoint not found: {model_path}")
+
+        model = EfficientNet_CBAM_FineTune(num_classes=len(display_names))
+        model.load_state_dict(torch.load(model_path, map_location=device, weights_only=True))
+        model.to(device).eval()
+
+        return ModelBundle(model, device, label_data["class_map"], display_names, True)
+    except Exception as exc:
+        return ModelBundle(None, device, {}, [], False, str(exc))

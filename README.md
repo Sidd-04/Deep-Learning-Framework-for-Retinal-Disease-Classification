@@ -330,8 +330,60 @@ Then open the notebook and run cells top to bottom.
 
 ---
 
+## 12. RetinaAI Web Application (Streamlit + FastAPI)
+
+An interactive web application (**RetinaAI – Retinal Disease Detection**) built with **FastAPI** (backend inference & Grad-CAM++) and **Streamlit** (frontend UI).
+
+### Project Structure
+
+```text
+.
+├── backend/
+│   ├── main.py               # FastAPI app & endpoints (/, /health, /predict, /explain)
+│   ├── model_loader.py       # EfficientNetB0 + CBAM architecture & checkpoint loading
+│   ├── preprocessing.py      # CLAHE, resize (224x224), and ImageNet normalization
+│   ├── prediction.py         # Softmax classification inference
+│   └── explainability.py     # Grad-CAM++ heatmap and overlay generation
+├── frontend/
+│   ├── app.py                # Streamlit medical AI interface
+│   └── styles.py             # Custom CSS styling
+├── efficientnet_cbam_model.pth
+├── label_map.pkl
+├── requirements.txt
+└── README.md
+```
+
+### Installation
+
+```bash
+pip install -r requirements.txt
+```
+
+### Execution
+
+Run the FastAPI backend and Streamlit frontend as two independent services from the project root:
+
+1. **Start the FastAPI backend:**
+   ```bash
+   uvicorn backend.main:app --reload
+   ```
+   The API will be available at `http://127.0.0.1:8000` (interactive docs at `http://127.0.0.1:8000/docs`).
+
+2. **Start the Streamlit frontend:**
+   ```bash
+   streamlit run frontend/app.py
+   ```
+   Optionally set `RETINAAI_BACKEND_URL` if the backend runs on a different host/port (defaults to `http://127.0.0.1:8000`).
+
+### Disclaimer
+
+This application is intended for educational and research purposes only. Its predictions are not a substitute for professional ophthalmological diagnosis.
+
+---
+
 ## Tech stack
 
 `PyTorch` - `torchvision` (EfficientNetB0) - `Albumentations` (CLAHE,
 augmentation) - `OpenCV` - `scikit-learn` (metrics, t-SNE) -
-`pytorch-grad-cam` (Grad-CAM++) - `matplotlib` / `seaborn`
+`pytorch-grad-cam` (Grad-CAM++) - `matplotlib` / `seaborn` -
+`FastAPI` - `Uvicorn` - `Pydantic` - `Streamlit` - `Pillow`
