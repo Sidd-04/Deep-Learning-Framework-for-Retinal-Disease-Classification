@@ -44,9 +44,9 @@ by gunavenkatdoddi (Kaggle) — 4 balanced classes, ~1000 images/class.
   driving a diagnosis can be visually inspected — since this is a single
   end-to-end model, the heatmap explains the actual decision-maker, not
   an auxiliary or discarded component.
-- **A single, simple architecture** — deliberately not a multi-stage
-  hybrid pipeline (a CNN+XGBoost variant was built and benchmarked
-  separately; see Section 6 for why the simpler model was kept).
+- **A single, end-to-end architecture** — one unified EfficientNetB0 +
+  CBAM model from input image to 4-class prediction and Grad-CAM++
+  explanation.
 - **Per-class, clinically-aware evaluation** — recall and false negatives
   per disease, not just one overall accuracy number.
 
@@ -144,9 +144,8 @@ Computes gradients of the predicted class's score with respect to the
 activations in EfficientNetB0's last convolutional block, weights the
 feature map channels by how much each contributed to the prediction, and
 produces a heatmap showing which image regions drove the decision. Since
-this model has no separate downstream classifier, Grad-CAM++ here
-explains the *actual* decision-maker — not an auxiliary or discarded
-component, unlike a hybrid CNN+classical-ML pipeline would.
+this model is trained end-to-end with no separate downstream classifier,
+Grad-CAM++ here explains the *actual* decision-maker directly.
 
 ---
 
@@ -197,42 +196,7 @@ component, unlike a hybrid CNN+classical-ML pipeline would.
 
 ---
 
-## 7. Why this architecture (and why not a hybrid pipeline)
-
-An earlier version of this project used a hybrid design — the same
-EfficientNetB0+CBAM backbone, but with PCA dimensionality reduction and
-an XGBoost classifier trained on top of the frozen CNN features, instead
-of the CNN's own softmax layer. Both versions were benchmarked
-side-by-side, same data, same split:
-
-| Variant | Test Accuracy | ROC-AUC |
-|---|---|---|
-| EfficientNetB0 + CBAM (this version, softmax) | 92.89% | 0.9906 |
-| EfficientNetB0 + CBAM + PCA + XGBoost (hybrid) | ~93.36% | 0.9914 |
-
-The hybrid showed a small, real accuracy edge in that comparison —
-concentrated specifically in better separating Normal from Glaucoma
-cases. However, the hybrid pipeline was **not** kept for the final
-version, for concrete reasons:
-- **Grad-CAM validity** — in the hybrid, the CNN's classifier head is
-  discarded after training and Grad-CAM only explains that discarded
-  head, not XGBoost's actual decision. In this single-model version,
-  Grad-CAM explains the real decision-maker.
-- **Simplicity and fewer failure points** — one model, one saved
-  artifact, one training run, instead of two disconnected training
-  stages and four separate saved objects (CNN weights, scaler, PCA,
-  XGBoost model) that all have to stay in sync.
-- **The accuracy gap was small (~0.5 point) and not worth the added
-  complexity, deployment overhead, and reduced explainability for a
-  screening-tool use case.**
-
-This is stated explicitly rather than hidden: the simpler architecture
-was a deliberate trade-off, not the accidental result of not testing the
-alternative.
-
----
-
-## 8. Metrics (this notebook's actual result)
+## 7. Metrics (this notebook's actual result)
 
 | Metric | Score |
 |---|---|
