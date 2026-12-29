@@ -1,5 +1,7 @@
 # Deep-Learning-Framework-for-Retinal-Disease-Classification
 
+**Live App:** [RetinaAI – AI-Powered Retinal Disease Detection (Streamlit)](https://deep-learning-framework-for-retinal-disease-classification-svk.streamlit.app/)
+
 A 4-class retinal image classifier that detects **Normal**, **Cataract**,
 **Diabetic Retinopathy**, and **Glaucoma** from eye fundus/lens images —
 built as a single end-to-end deep learning model with built-in visual
