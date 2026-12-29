@@ -1,4 +1,4 @@
-"""RetinaAI – Single-page Streamlit application for Retinal Disease Detection."""
+"""RetinaAI – Single-page Streamlit frontend for Retinal Disease Detection."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from PIL import Image, UnidentifiedImageError
 
 from styles import CUSTOM_CSS
 
+
+# Resolves the FastAPI backend URL from env vars, Streamlit secrets, or local default
 def _get_backend_url() -> str:
     url = os.getenv("RETINAAI_BACKEND_URL", "").strip()
     if not url:
@@ -33,6 +35,7 @@ st.set_page_config(
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
+# Builds the inline medical eye SVG icon
 def _eye_svg(size: int, stroke_width: float, fill: str = "none") -> str:
     return (
         f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="#287C52" '
@@ -42,6 +45,7 @@ def _eye_svg(size: int, stroke_width: float, fill: str = "none") -> str:
     )
 
 
+# Checks whether the FastAPI backend and trained model are ready
 def get_api_health() -> tuple[bool, str]:
     try:
         resp = requests.get(f"{BACKEND_URL}/health", timeout=10)
@@ -53,6 +57,7 @@ def get_api_health() -> tuple[bool, str]:
         return False, "● API Disconnected"
 
 
+# Sends an uploaded retinal image to FastAPI /explain and returns predictions + Grad-CAM
 def analyze_image(file_bytes: bytes, name: str, ctype: str) -> Dict[str, Any]:
     resp = requests.post(f"{BACKEND_URL}/explain", files={"file": (name, file_bytes, ctype)}, timeout=120)
     try:
@@ -64,12 +69,14 @@ def analyze_image(file_bytes: bytes, name: str, ctype: str) -> Dict[str, Any]:
     return payload
 
 
+# Encodes a PIL image as an inline PNG data URI for HTML card rendering
 def img_to_data_uri(img: Image.Image) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
 
 
+# Renders Section 1: top white header with logo and live API status
 def render_header(api_ready: bool, status_text: str) -> None:
     status_cls = "ra-status-ok" if api_ready else "ra-status-err"
     st.markdown(
@@ -92,6 +99,7 @@ def render_header(api_ready: bool, status_text: str) -> None:
     )
 
 
+# Renders Section 2: light-green hero banner
 def render_hero() -> None:
     st.markdown(
         f"""
@@ -110,6 +118,7 @@ def render_hero() -> None:
     )
 
 
+# Renders Section 4: predicted disease, confidence, and horizontal green probability bars
 def render_prediction_results(pred: Dict[str, Any]) -> None:
     predicted = pred["predicted_class"]
     is_normal = predicted.lower() == "normal"
@@ -156,6 +165,7 @@ def render_prediction_results(pred: Dict[str, Any]) -> None:
         st.markdown("".join(bars), unsafe_allow_html=True)
 
 
+# Renders Section 5: 3-column Grad-CAM++ visual explanation
 def render_gradcam(orig_uri: str, exp: Dict[str, Any]) -> None:
     with st.container(border=True):
         st.markdown('<div class="ra-section-head">Understand the AI Prediction</div>', unsafe_allow_html=True)
@@ -181,6 +191,7 @@ def render_gradcam(orig_uri: str, exp: Dict[str, Any]) -> None:
         )
 
 
+# Renders Section 6: compact model and stack overview cards
 def render_model_info() -> None:
     items = [
         ("🧬 Model", "EfficientNetB0 + CBAM"),
@@ -198,6 +209,7 @@ def render_model_info() -> None:
         st.markdown(f'<div class="ra-info-grid">{cards}</div>', unsafe_allow_html=True)
 
 
+# Renders Section 7: academic footer and medical disclaimer
 def render_footer() -> None:
     st.markdown(
         """
@@ -214,6 +226,7 @@ def render_footer() -> None:
     )
 
 
+# Entry point: orchestrates single-page upload, FastAPI call, and result rendering
 def main() -> None:
     render_header(*get_api_health())
     render_hero()

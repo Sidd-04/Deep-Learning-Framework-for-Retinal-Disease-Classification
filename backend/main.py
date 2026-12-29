@@ -21,6 +21,7 @@ from backend.preprocessing import ImageValidationError, prepare_inputs
 _bundle: Optional[ModelBundle] = None
 
 
+# Loads the model once when FastAPI starts
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global _bundle
@@ -61,6 +62,7 @@ class ExplainResponse(BaseModel):
     target_layer: str
 
 
+# Ensures the model bundle is loaded before handling inference requests
 def _require_bundle() -> ModelBundle:
     if _bundle is None or not _bundle.loaded:
         detail = _bundle.error if _bundle else "Model not initialized."
@@ -68,11 +70,13 @@ def _require_bundle() -> ModelBundle:
     return _bundle
 
 
+# Returns basic API welcome metadata
 @app.get("/")
 def root() -> Dict[str, str]:
     return {"message": "Welcome to RetinaAI – Retinal Disease Detection API.", "health": "/health"}
 
 
+# Reports backend and model readiness
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     if _bundle is None:
@@ -86,6 +90,7 @@ def health() -> HealthResponse:
     )
 
 
+# Classifies an uploaded retinal fundus image
 @app.post("/predict", response_model=PredictionResponse)
 async def predict(file: UploadFile = File(...)) -> PredictionResponse:
     bundle = _require_bundle()
@@ -98,6 +103,7 @@ async def predict(file: UploadFile = File(...)) -> PredictionResponse:
         raise HTTPException(status_code=500, detail=f"Prediction failed: {exc}") from exc
 
 
+# Generates prediction probabilities and Grad-CAM++ heatmap/overlay images
 @app.post("/explain", response_model=ExplainResponse)
 async def explain(
     file: UploadFile = File(...),
@@ -105,8 +111,8 @@ async def explain(
 ) -> ExplainResponse:
     bundle = _require_bundle()
     try:
-        img_bgr, tensor = prepare_inputs(await file.read(), file.filename)
-        return ExplainResponse(**generate_gradcam_explanation(bundle, img_bgr, tensor, target_class))
+        enhanced_bgr, tensor = prepare_inputs(await file.read(), file.filename)
+        return ExplainResponse(**generate_gradcam_explanation(bundle, enhanced_bgr, tensor, target_class))
     except (ImageValidationError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

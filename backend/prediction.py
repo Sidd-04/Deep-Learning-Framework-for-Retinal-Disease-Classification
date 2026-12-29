@@ -10,8 +10,8 @@ import torch
 from backend.model_loader import ModelBundle
 
 
+# Runs forward pass in inference mode and returns class probabilities
 def run_prediction(bundle: ModelBundle, input_tensor: torch.Tensor) -> Dict[str, Any]:
-    """Run inference with torch.inference_mode() and return softmax probabilities."""
     if not bundle.loaded or bundle.model is None:
         raise RuntimeError(bundle.error or "Model is not loaded.")
 

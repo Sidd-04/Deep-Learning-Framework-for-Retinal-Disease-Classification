@@ -1,4 +1,4 @@
-"""Pure PyTorch Grad-CAM++ explainability for EfficientNetB0 + CBAM (low-memory)."""
+"""Pure PyTorch Grad-CAM++ explainability for EfficientNetB0 + CBAM."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ import torch.nn.functional as F
 
 from backend.model_loader import ModelBundle
 from backend.prediction import run_prediction
-from backend.preprocessing import IMAGE_SIZE, get_display_image
+from backend.preprocessing import IMAGE_SIZE, get_display_bgr
 
 
+# Encodes an OpenCV BGR image as a base64 PNG string
 def _encode_png_base64(img_bgr: np.ndarray) -> str:
     ok, buf = cv2.imencode(".png", img_bgr)
     if not ok:
@@ -22,57 +23,47 @@ def _encode_png_base64(img_bgr: np.ndarray) -> str:
     return base64.b64encode(buf.tobytes()).decode("utf-8")
 
 
+# Computes normalized [0, 1] Grad-CAM++ activation map for a target class
 def _compute_gradcam_plusplus(
     model: torch.nn.Module,
     target_layer: torch.nn.Module,
     tensor: torch.Tensor,
     class_idx: int,
 ) -> np.ndarray:
-    """Compute Grad-CAM++ activation map using forward/backward hooks."""
     activations: list[torch.Tensor] = []
     gradients: list[torch.Tensor] = []
 
-    fwd_handle = target_layer.register_forward_hook(lambda _, __, out: activations.append(out))
-    bwd_handle = target_layer.register_full_backward_hook(lambda _, __, grad_out: gradients.append(grad_out[0]))
+    fwd = target_layer.register_forward_hook(lambda _, __, out: activations.append(out))
+    bwd = target_layer.register_full_backward_hook(lambda _, __, grad_out: gradients.append(grad_out[0]))
 
     try:
         model.zero_grad(set_to_none=True)
         with torch.enable_grad():
-            logits = model(tensor)
-            score = logits[0, class_idx]
-            score.backward()
+            model(tensor)[0, class_idx].backward()
 
-        acts = activations[0].detach()[0]   # (C, H, W)
-        grads = gradients[0].detach()[0]    # (C, H, W)
+        acts = activations[0].detach()[0]
+        grads = gradients[0].detach()[0]
 
         grads_2 = grads.pow(2)
-        grads_3 = grads.pow(3)
-        sum_acts = acts.sum(dim=(1, 2), keepdim=True)
-        denom = 2.0 * grads_2 + sum_acts * grads_3 + 1e-8
-        alpha = grads_2 / denom
-        weights = (alpha * F.relu(grads)).sum(dim=(1, 2))  # (C,)
+        alpha = grads_2 / (2.0 * grads_2 + acts.sum(dim=(1, 2), keepdim=True) * grads.pow(3) + 1e-8)
+        weights = (alpha * F.relu(grads)).sum(dim=(1, 2))
 
-        cam = F.relu((weights[:, None, None] * acts).sum(dim=0))
-        cam_np = cam.cpu().numpy()
-        cam_min, cam_max = float(cam_np.min()), float(cam_np.max())
-        if cam_max - cam_min > 1e-8:
-            cam_np = (cam_np - cam_min) / (cam_max - cam_min)
-        else:
-            cam_np = np.zeros_like(cam_np)
-        return cam_np
+        cam_np = F.relu((weights[:, None, None] * acts).sum(dim=0)).cpu().numpy()
+        span = float(cam_np.max() - cam_np.min())
+        return (cam_np - float(cam_np.min())) / span if span > 1e-8 else np.zeros_like(cam_np)
     finally:
-        fwd_handle.remove()
-        bwd_handle.remove()
+        fwd.remove()
+        bwd.remove()
         model.zero_grad(set_to_none=True)
 
 
+# Runs prediction and generates Grad-CAM++ heatmap and overlay images
 def generate_gradcam_explanation(
     bundle: ModelBundle,
-    img_bgr: np.ndarray,
+    enhanced_bgr: np.ndarray,
     input_tensor: torch.Tensor,
     target_class: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Generate Grad-CAM++ heatmap and overlay for the predicted or target class."""
     if not bundle.loaded or bundle.model is None:
         raise RuntimeError(bundle.error or "Model is not loaded.")
 
@@ -87,9 +78,7 @@ def generate_gradcam_explanation(
 
     cam_224 = np.clip(cv2.resize(cam_raw, (IMAGE_SIZE, IMAGE_SIZE)), 0.0, 1.0)
     heatmap_bgr = cv2.applyColorMap((cam_224 * 255).astype(np.uint8), cv2.COLORMAP_JET)
-
-    display_bgr = cv2.cvtColor((get_display_image(img_bgr, IMAGE_SIZE) * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
-    overlay_bgr = cv2.addWeighted(display_bgr, 0.55, heatmap_bgr, 0.45, 0)
+    overlay_bgr = cv2.addWeighted(get_display_bgr(enhanced_bgr, IMAGE_SIZE), 0.55, heatmap_bgr, 0.45, 0)
 
     return {
         "predicted_class": pred["predicted_class"],

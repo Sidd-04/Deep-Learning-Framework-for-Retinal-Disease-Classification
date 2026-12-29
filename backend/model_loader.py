@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import pickle
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -18,6 +17,7 @@ MODEL_PATH = Path(os.getenv("RETINAAI_MODEL_PATH", ROOT_DIR / "efficientnet_cbam
 LABEL_MAP_PATH = Path(os.getenv("RETINAAI_LABEL_MAP_PATH", ROOT_DIR / "label_map.pkl"))
 
 
+# Reweights feature channels using global average and max pooling
 class ChannelAttention(nn.Module):
     def __init__(self, channels: int, reduction: int = 16) -> None:
         super().__init__()
@@ -34,6 +34,7 @@ class ChannelAttention(nn.Module):
         return x * att.unsqueeze(-1).unsqueeze(-1)
 
 
+# Reweights spatial locations using channel-wise average and max maps
 class SpatialAttention(nn.Module):
     def __init__(self, kernel_size: int = 7) -> None:
         super().__init__()
@@ -46,6 +47,7 @@ class SpatialAttention(nn.Module):
         return x * self.sigmoid(self.conv(torch.cat([avg, mx], dim=1)))
 
 
+# Applies sequential channel and spatial attention (CBAM)
 class CBAM2D(nn.Module):
     def __init__(self, channels: int, reduction: int = 16) -> None:
         super().__init__()
@@ -56,6 +58,7 @@ class CBAM2D(nn.Module):
         return self.sa(self.ca(x))
 
 
+# Extracts 1280-D retinal features using EfficientNetB0 + CBAM
 class EfficientNet_CBAM_Extractor(nn.Module):
     def __init__(self) -> None:
         super().__init__()
@@ -69,6 +72,7 @@ class EfficientNet_CBAM_Extractor(nn.Module):
         return self.flatten(self.pool(f))
 
 
+# 4-class retinal disease classifier head on top of the extractor
 class EfficientNet_CBAM_FineTune(nn.Module):
     def __init__(self, num_classes: int = 4) -> None:
         super().__init__()
@@ -90,6 +94,7 @@ class ModelBundle:
     error: Optional[str] = None
 
 
+# Loads the trained model weights and class label map once at startup
 def load_model_bundle(
     model_path: Path = MODEL_PATH,
     label_map_path: Path = LABEL_MAP_PATH,
@@ -101,15 +106,11 @@ def load_model_bundle(
     try:
         if not label_map_path.exists():
             raise FileNotFoundError(f"Label map not found: {label_map_path}")
-        try:
-            label_data = joblib.load(label_map_path)
-        except Exception:
-            with open(label_map_path, "rb") as f:
-                label_data = pickle.load(f)
-
-        display_names = list(label_data["display_names"])
         if not model_path.exists():
             raise FileNotFoundError(f"Model checkpoint not found: {model_path}")
+
+        label_data = joblib.load(label_map_path)
+        display_names = list(label_data["display_names"])
 
         model = EfficientNet_CBAM_FineTune(num_classes=len(display_names))
         state_dict = torch.load(model_path, map_location=device, weights_only=True)

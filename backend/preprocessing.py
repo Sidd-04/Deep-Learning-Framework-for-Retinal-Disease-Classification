@@ -19,30 +19,29 @@ class ImageValidationError(ValueError):
     """Raised when an uploaded image is invalid or corrupted."""
 
 
+# Enhances local retinal contrast using CLAHE on the LAB L-channel
 def apply_clahe(img_bgr: np.ndarray) -> np.ndarray:
-    """Apply CLAHE to the L-channel of a BGR image."""
     lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
     l_chan, a_chan, b_chan = cv2.split(lab)
     cl = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l_chan)
     return cv2.cvtColor(cv2.merge((cl, a_chan, b_chan)), cv2.COLOR_LAB2BGR)
 
 
+# Resizes and normalizes a BGR image into a (1, 3, 224, 224) model tensor
 def preprocess_image(img_bgr: np.ndarray, apply_clahe_filter: bool = True) -> torch.Tensor:
-    """CLAHE -> resize 224x224 -> ImageNet normalize -> (1, 3, 224, 224) tensor."""
     source = apply_clahe(img_bgr) if apply_clahe_filter else img_bgr
     resized = cv2.resize(source, (IMAGE_SIZE, IMAGE_SIZE))
     norm = (resized.astype(np.float32) / 255.0 - MEAN) / STD
     return torch.from_numpy(norm).permute(2, 0, 1).unsqueeze(0)
 
 
-def get_display_image(enhanced_bgr: np.ndarray, size: int = IMAGE_SIZE) -> np.ndarray:
-    """Convert an already CLAHE-enhanced BGR image to RGB float32 [0, 1] for Grad-CAM overlay."""
-    rgb = cv2.cvtColor(cv2.resize(enhanced_bgr, (size, size)), cv2.COLOR_BGR2RGB)
-    return rgb.astype(np.float32) / 255.0
+# Converts a CLAHE-enhanced BGR image to RGB uint8 for Grad-CAM overlay
+def get_display_bgr(enhanced_bgr: np.ndarray, size: int = IMAGE_SIZE) -> np.ndarray:
+    return cv2.resize(enhanced_bgr, (size, size))
 
 
+# Validates file extension, decodes image bytes, and returns (clahe_bgr, tensor)
 def prepare_inputs(image_bytes: bytes, filename: str | None = None) -> Tuple[np.ndarray, torch.Tensor]:
-    """Validate extension, decode image bytes, and return (clahe_bgr, input_tensor)."""
     ext = os.path.splitext(filename or "")[1].lower()
     if ext and ext not in ALLOWED_EXTS:
         raise ImageValidationError(f"Unsupported format '{ext}'. Please upload JPG, JPEG, or PNG.")
